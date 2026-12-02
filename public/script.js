@@ -113,14 +113,22 @@
     var intro = document.getElementById("silkIntro");
     function finish() { intro.classList.add("is-done"); document.body.classList.add("is-revealed"); }
     if (prefersReducedMotion || window.scrollY > 60) { finish(); return; }
-    var timers = [];
-    function skip() { timers.forEach(clearTimeout); finish(); }
+    var timers = [], hurried = false;
+    // A tap, key or scroll doesn't cut the silk away abruptly: it starts the draw-back early.
+    function hurry() {
+      if (hurried) return;
+      hurried = true;
+      timers.forEach(clearTimeout);
+      intro.classList.add("is-out");
+      setTimeout(function () { document.body.classList.add("is-revealed"); }, 500);
+      setTimeout(finish, 1500);
+    }
     timers.push(setTimeout(function () { intro.classList.add("is-out"); }, 1100));
     timers.push(setTimeout(function () { document.body.classList.add("is-revealed"); }, 1700));
     timers.push(setTimeout(finish, 2700));
-    window.addEventListener("keydown", skip, { once: true });
-    window.addEventListener("pointerdown", skip, { once: true });
-    window.addEventListener("wheel", skip, { once: true, passive: true });
+    ["keydown", "pointerdown", "wheel", "touchstart"].forEach(function (ev) {
+      window.addEventListener(ev, hurry, { once: true, passive: true });
+    });
   }
 
   /* ---------- Header ---------- */
@@ -197,9 +205,26 @@
         function drawIndex(i) {
           var img = nearestLoaded(i);
           if (!img) return;
-          var cw = canvas.width, ch = canvas.height, s = Math.max(cw / img.naturalWidth, ch / img.naturalHeight);
-          var w = img.naturalWidth * s, h = img.naturalHeight * s;
-          ctx.drawImage(img, (cw - w) / 2, (ch - h) / 2, w, h);
+          var cw = canvas.width, ch = canvas.height, iw = img.naturalWidth, ih = img.naturalHeight;
+          if (cw / ch < 0.9) {
+            // Portrait phone: a landscape video cropped to full height shows only a sliver
+            // and looks blurry. Frame it in the upper part instead and fade it into the page.
+            var ps = Math.max(cw / iw, (ch * 0.64) / ih);
+            var pw = iw * ps, ph = ih * ps, py = ch * 0.07;
+            ctx.fillStyle = "#1F070E";
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, (cw - pw) / 2, py, pw, ph);
+            var gTop = ctx.createLinearGradient(0, py, 0, py + ph * 0.18);
+            gTop.addColorStop(0, "rgba(31,7,14,1)"); gTop.addColorStop(1, "rgba(31,7,14,0)");
+            ctx.fillStyle = gTop; ctx.fillRect(0, py - 1, cw, ph * 0.18 + 1);
+            var gBot = ctx.createLinearGradient(0, py + ph * 0.62, 0, py + ph);
+            gBot.addColorStop(0, "rgba(31,7,14,0)"); gBot.addColorStop(1, "rgba(31,7,14,1)");
+            ctx.fillStyle = gBot; ctx.fillRect(0, py + ph * 0.62, cw, ph * 0.38 + 2);
+          } else {
+            var s = Math.max(cw / iw, ch / ih);
+            var w = iw * s, h = ih * s;
+            ctx.drawImage(img, (cw - w) / 2, (ch - h) / 2, w, h);
+          }
           lastDrawn = i;
         }
         function load(i) {
@@ -236,7 +261,17 @@
     var hint = document.getElementById("scrollHint");
     var trust = document.getElementById("trustBar");
     var still = document.querySelector(".still-arch img");
-    var wa = document.querySelector(".wa-float");
+    var wa = document.getElementById("dock");
+    var visitEl = document.getElementById("visit");
+    // Dock: hidden during the walk-through and once the booking section is on screen
+    function updateDock() {
+      if (!wa) return;
+      var j = journey.getBoundingClientRect(), v = visitEl.getBoundingClientRect();
+      var inWalk = j.bottom > window.innerHeight * 0.6;
+      var nearVisit = v.top < window.innerHeight * 0.85;
+      wa.classList.toggle("is-tucked", inWalk || nearVisit);
+    }
+    window.addEventListener("scroll", updateDock, { passive: true });
     var film = null, target = 0, current = 0, raf = null;
 
     function progressFromScroll() {
@@ -268,7 +303,7 @@
       trust.style.opacity = heroFade.toFixed(3);
       hint.style.opacity = (1 - segment(p, 0, 0.05)).toFixed(3);
       var r = journey.getBoundingClientRect();
-      if (wa) wa.classList.toggle("is-tucked", r.bottom > window.innerHeight * 0.5 && p < 0.98);
+      updateDock();
     }
 
     function tick() {
@@ -694,6 +729,40 @@
         wrap.scrollLeft += e.deltaY;
       }
     }, { passive: false });
+  }
+
+  /* ---------- Phones: swipeable rows turn like a coverflow ---------- */
+  function initCoverflow() {
+    if (prefersReducedMotion) return;
+    var mq = window.matchMedia("(max-width: 820px)");
+    var rows = [
+      { row: document.getElementById("occasionRow"), item: "li" },
+      { row: document.getElementById("arrivalRow"), item: ".pcard" },
+      { row: document.getElementById("soldRow"), item: ".pcard" },
+      { row: document.getElementById("bridalRow"), item: ".bcard" }
+    ];
+    function paint(cfg) {
+      var items = cfg.row.querySelectorAll(cfg.item);
+      if (!mq.matches) { items.forEach(function (it) { it.style.transform = ""; it.style.opacity = ""; }); return; }
+      var rr = cfg.row.getBoundingClientRect(), mid = rr.left + rr.width / 2;
+      items.forEach(function (it) {
+        var r = it.getBoundingClientRect();
+        var d = clamp(((r.left + r.width / 2) - mid) / rr.width, -1.2, 1.2);
+        it.style.transform = "rotateY(" + (-d * 28).toFixed(2) + "deg) scale(" + (1 - Math.abs(d) * 0.1).toFixed(3) + ")";
+        it.style.opacity = (1 - Math.abs(d) * 0.35).toFixed(3);
+      });
+    }
+    rows.forEach(function (cfg) {
+      if (!cfg.row) return;
+      var pending = false;
+      cfg.row.addEventListener("scroll", function () {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(function () { pending = false; paint(cfg); });
+      }, { passive: true });
+      paint(cfg);
+    });
+    window.addEventListener("resize", function () { rows.forEach(function (c) { if (c.row) paint(c); }); });
   }
 
   /* ---------- Reviews: one quote at a time ---------- */
@@ -1180,6 +1249,7 @@
     initStrips();
     initDeck();
     initReviews();
+    initCoverflow();
     initLookbook();
     initRangeSlider();
     initBag();
