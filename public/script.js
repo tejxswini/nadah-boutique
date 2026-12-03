@@ -377,7 +377,7 @@
 
     list.forEach(function (s) {
       var b = el("button", "ring-card", ring,
-        '<img src="' + sareeImage(s.id) + '" alt="" loading="lazy" width="900" height="1350">' +
+        '<img src="' + sareeImage(s.id) + '" alt="" loading="lazy" width="900" height="1350" draggable="false">' +
         '<span class="rc-info"><span class="rc-tag">' + s.tag + '</span><span class="rc-name">' + s.name + '</span><span class="rc-price">' + formatRupees(s.price) + '</span></span>');
       b.type = "button";
       b.tabIndex = -1;
@@ -410,6 +410,7 @@
     var dragging = false, startX = 0, startTarget = 0, moved = 0, lastX = 0, vel = 0;
     stage.addEventListener("pointerdown", function (e) {
       if (e.button !== 0) return;
+      if (e.pointerType === "mouse") e.preventDefault(); // stops the browser's own image drag from swallowing the gesture
       dragging = true; moved = 0; startX = lastX = e.clientX; startTarget = state.target; vel = 0;
       stage.classList.add("is-dragging");
     });
@@ -420,10 +421,12 @@
       state.target = startTarget + dx * 0.16;
       vel = (e.clientX - lastX) * 0.16; lastX = e.clientX; state.idle = 0;
     });
+    stage.addEventListener("dragstart", function (e) { e.preventDefault(); });
+    window.addEventListener("pointercancel", function () { if (dragging) { dragging = false; stage.classList.remove("is-dragging"); } });
     window.addEventListener("pointerup", function () {
       if (!dragging) return;
       dragging = false; stage.classList.remove("is-dragging");
-      state.target += vel * 8;
+      state.target += clamp(vel, -3, 3) * 8;
     });
     stage.addEventListener("click", function (e) {
       var card = e.target.closest(".ring-card");
@@ -491,25 +494,26 @@
   }
 
   function initProductRows() {
-    var arrivals = document.getElementById("arrivalRow");
-    ["teal-blue", "rust-mango", "red-mango", "blue-mango", "peach", "pink", "purple", "yellow"].forEach(function (id) { arrivals.appendChild(productCard(findSaree(id))); });
     var sold = document.getElementById("soldRow");
     SAREES.filter(function (s) { return s.sold; }).forEach(function (s) { sold.appendChild(productCard(s)); });
-    handleProductClicks(arrivals);
     handleProductClicks(sold);
   }
 
   /* ---------- Bridal collection ---------- */
   function initBridal() {
     var row = document.getElementById("bridalRow");
-    ["red", "wine", "jamoon", "peacock"].forEach(function (id) {
+    var ids = ["red", "wine", "jamoon", "peacock"];
+    var cards = ids.map(function (id) {
       var s = findSaree(id);
-      el("article", "bcard", row,
-        '<img src="' + sareeImage(id) + '" alt="' + s.name + '" loading="lazy" width="900" height="1350">' +
+      var c = el("article", "bcard", row,
+        '<img src="' + sareeImage(id) + '" alt="' + s.name + '" loading="lazy" width="900" height="1350" draggable="false">' +
         '<span class="bcard-body"><span class="bcard-name">' + s.name + '</span><span class="bcard-price">' + formatRupees(s.price) + '</span></span>' +
         '<button type="button" data-add="' + id + '">Add to bag</button>');
+      c.dataset.id = id;
+      return c;
     });
     handleProductClicks(row);
+    initBridalStack(row, cards);
 
     var imgs = Array.prototype.slice.call(document.querySelectorAll("#bridalFeature img"));
     var idx = 0, section = document.getElementById("bridal"), visible = false;
@@ -520,6 +524,165 @@
       idx = (idx + 1) % imgs.length;
       imgs[idx].classList.add("is-on");
     }, 4200);
+  }
+
+  /* Bridal: swipe the top card away and it slips to the back of the stack */
+  function initBridalStack(stack, cards) {
+    var order = cards.slice(), shown = 0, numEl = document.getElementById("bNum");
+    document.getElementById("bTotal").textContent = String(cards.length).padStart(2, "0");
+    function layout() {
+      order.forEach(function (c, d) {
+        var rot = d === 0 ? 0 : (d % 2 ? 1 : -1) * (2 + d * 1.6);
+        var t = "translate(" + (d * 14) + "px, " + (d * -10) + "px) rotate(" + rot + "deg) scale(" + (1 - d * 0.05) + ")";
+        c.style.setProperty("--t", t);
+        c.style.transform = "";
+        c.style.zIndex = String(order.length - d);
+        c.style.opacity = d > 3 ? "0" : "1";
+        c.classList.toggle("is-top", d === 0);
+        c.setAttribute("aria-hidden", d === 0 ? "false" : "true");
+        c.querySelectorAll("button").forEach(function (b) { b.tabIndex = d === 0 ? 0 : -1; });
+      });
+      numEl.textContent = String(shown + 1).padStart(2, "0");
+    }
+    function next(dir) {
+      var top = order[0];
+      top.style.transform = "translate(" + (dir * 130) + "%, -4%) rotate(" + (dir * 18) + "deg)";
+      top.style.opacity = "0";
+      setTimeout(function () {
+        order.push(order.shift());
+        shown = (shown + 1) % cards.length;
+        top.style.transition = "none";
+        layout();
+        top.style.opacity = "0";
+        void top.offsetWidth;
+        top.style.transition = "";
+        top.style.opacity = "1";
+      }, 380);
+    }
+    function prev() {
+      var last = order.pop();
+      order.unshift(last);
+      shown = (shown - 1 + cards.length) % cards.length;
+      last.style.transition = "none";
+      last.style.transform = "translate(-130%, -4%) rotate(-18deg)";
+      last.style.opacity = "0";
+      last.style.zIndex = String(cards.length + 1);
+      void last.offsetWidth;
+      last.style.transition = "";
+      layout();
+    }
+    document.getElementById("bNext").addEventListener("click", function () { next(1); });
+    document.getElementById("bPrev").addEventListener("click", prev);
+
+    // Drag / swipe
+    var startX = 0, startY = 0, dx = 0, dragging = false, card = null, moved = false;
+    stack.addEventListener("pointerdown", function (e) {
+      card = e.target.closest(".bcard.is-top");
+      if (!card || e.target.closest("button")) { card = null; return; }
+      dragging = true; moved = false; startX = e.clientX; startY = e.clientY; dx = 0;
+      card.classList.add("is-dragging");
+      try { card.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    stack.addEventListener("pointermove", function (e) {
+      if (!dragging) return;
+      dx = e.clientX - startX;
+      if (!moved && Math.abs(e.clientY - startY) > Math.abs(dx) && Math.abs(e.clientY - startY) > 8) { end(); return; }
+      if (Math.abs(dx) > 6) moved = true;
+      card.style.transform = "translate(" + dx + "px, " + (Math.abs(dx) * -0.05) + "px) rotate(" + (dx / 18) + "deg)";
+    });
+    function end() {
+      if (!dragging) return;
+      dragging = false;
+      card.classList.remove("is-dragging");
+      if (Math.abs(dx) > 80) next(dx > 0 ? 1 : -1);
+      else {
+        card.style.transform = "";
+        if (!moved) openQuickLook(card.dataset.id, card);
+      }
+    }
+    stack.addEventListener("pointerup", end);
+    stack.addEventListener("pointercancel", function () { moved = true; dx = 0; end(); });
+    stack.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight") next(1);
+      if (e.key === "ArrowLeft") prev();
+    });
+    layout();
+  }
+
+  /* ---------- New arrivals: drape reels that stack as you scroll ---------- */
+  var DRAPES = [
+    { v: "red-saree", tag: "Kumkum red", title: "Red that holds <em>the light</em>", text: "Kumkum red Mysore silk with fine gold stripes, worn the way it is meant to be: pleats crisp, pallu loose over the arm.", notes: ["Pure Mysore silk", "Woven zari stripes", "Blouse stitched to measure"] },
+    { v: "orange-saree", tag: "Marigold", title: "Marigold, <em>for the morning</em>", text: "A warm marigold silk with a broad zari border. Light enough to wear all day, rich enough for the haldi.", notes: ["Pure Mysore silk", "Broad zari border", "Ready to drape"] },
+    { v: "blue-saree", tag: "Royal blue", title: "Blue, <em>with a gold edge</em>", text: "Deep royal blue scattered with small zari buttas, and a pallu that shows its border when it falls over the shoulder.", notes: ["Pure Mysore silk", "All-over buttas", "Contrast pallu"] },
+    { v: "lehenga", tag: "Bridal couture", title: "A lehenga, <em>made to measure</em>", text: "Gold silk pleated into a full skirt, with a hand-embroidered blouse. Designed and stitched in our Sahakar Nagar studio.", notes: ["Stitched to your measure", "Hand embroidery", "Bridal fittings"], ask: "A bridal lehenga" }
+  ];
+  function initDrapes() {
+    var wrap = document.getElementById("drapes");
+    if (!wrap) return;
+    var cards = DRAPES.map(function (d, i) {
+      var c = el("article", "drape", wrap,
+        '<div class="drape-media">' +
+          '<video muted playsinline loop preload="none" poster="videos/drape-' + d.v + '.jpg" aria-label="' + d.tag + ' drape in motion"><source src="videos/drape-' + d.v + '.mp4" type="video/mp4"></video>' +
+          '<button type="button" class="drape-play" aria-label="Pause video">&#10074;&#10074;</button>' +
+        '</div>' +
+        '<div class="drape-info">' +
+          '<p class="drape-num">' + String(i + 1).padStart(2, "0") + ' <span>/ ' + String(DRAPES.length).padStart(2, "0") + '</span></p>' +
+          '<p class="drape-tag">' + d.tag + '</p>' +
+          '<h3 class="drape-title">' + d.title + '</h3>' +
+          '<p class="drape-text">' + d.text + '</p>' +
+          '<ul class="drape-notes">' + d.notes.map(function (n) { return "<li>" + n + "</li>"; }).join("") + '</ul>' +
+          '<button type="button" class="btn btn-ivory drape-cta">Ask about this one</button>' +
+        '</div>' +
+        '<span class="drape-dim" aria-hidden="true"></span>');
+      c.style.setProperty("--i", i);
+      var video = c.querySelector("video"), playBtn = c.querySelector(".drape-play"), userPaused = false;
+      // Skip the logo outro at the end of each reel so the loop stays on the silk
+      video.addEventListener("timeupdate", function () {
+        if (video.duration && video.currentTime > video.duration - 3.4) video.currentTime = 0.2;
+      });
+      playBtn.addEventListener("click", function () {
+        userPaused = !video.paused;
+        if (userPaused) video.pause(); else video.play().catch(function () {});
+        playBtn.innerHTML = userPaused ? "&#9658;" : "&#10074;&#10074;";
+        playBtn.setAttribute("aria-label", userPaused ? "Play video" : "Pause video");
+      });
+      c.querySelector(".drape-cta").addEventListener("click", function () {
+        prefillEnquiry(d.ask || "A Mysore silk saree", "I saw the " + d.tag.toLowerCase() + " " + (d.ask ? "lehenga" : "saree") + " on your website. Could you share the price and availability?");
+      });
+      c._video = video;
+      c._userPaused = function () { return userPaused; };
+      return c;
+    });
+
+    if ("IntersectionObserver" in window) {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          var c = en.target, v = c._video;
+          if (en.isIntersecting && en.intersectionRatio > 0.35) {
+            if (v.preload !== "auto") { v.preload = "auto"; }
+            if (!prefersReducedMotion && !c._userPaused()) v.play().catch(function () {});
+          } else v.pause();
+        });
+      }, { threshold: [0, 0.35, 0.6] });
+      cards.forEach(function (c) { io.observe(c); });
+    }
+
+    // Each card shrinks and darkens a little as the next one slides over it
+    var pending = false;
+    function paint() {
+      pending = false;
+      cards.forEach(function (c, i) {
+        var nxt = cards[i + 1];
+        if (!nxt) { c.style.transform = ""; return; }
+        var a = c.getBoundingClientRect(), b = nxt.getBoundingClientRect();
+        var p = clamp(1 - (b.top - a.top) / a.height, 0, 1);
+        c.style.transform = "scale(" + (1 - p * 0.06).toFixed(4) + ")";
+        c.querySelector(".drape-dim").style.opacity = (p * 0.55).toFixed(3);
+      });
+    }
+    window.addEventListener("scroll", function () { if (!pending) { pending = true; requestAnimationFrame(paint); } }, { passive: true });
+    window.addEventListener("resize", paint);
+    paint();
   }
 
   /* ---------- The edit this week ---------- */
@@ -720,15 +883,43 @@
       down = false;
       setTimeout(function () { wrap.classList.remove("is-dragging"); dragMoved = 0; }, 0);
     });
-    // Vertical mouse wheel over the strip scrolls it sideways until an end is reached.
-    wrap.addEventListener("wheel", function (e) {
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      var max = wrap.scrollWidth - wrap.clientWidth;
-      if ((e.deltaY > 0 && wrap.scrollLeft < max - 1) || (e.deltaY < 0 && wrap.scrollLeft > 1)) {
-        e.preventDefault();
-        wrap.scrollLeft += e.deltaY;
+    // The page always scrolls down normally here; sideways is by drag, trackpad swipe or the arrows.
+  }
+
+  /* ---------- Season arches drift at different speeds; studio thread draws itself ---------- */
+  function initSeasonAndStudio() {
+    var season = document.getElementById("season");
+    var figs = season ? Array.prototype.slice.call(season.querySelectorAll(".season-arches figure")) : [];
+    var speeds = [-50, 40, -30];
+    var thread = document.getElementById("studioThread");
+    var steps = Array.prototype.slice.call(document.querySelectorAll("#studioSteps li"));
+    var studio = document.getElementById("studio");
+    var pending = false;
+    function paint() {
+      pending = false;
+      var vh = window.innerHeight;
+      if (season && !prefersReducedMotion && window.innerWidth > 820) {
+        var r = season.getBoundingClientRect();
+        var t = clamp((vh - r.top) / (vh + r.height), 0, 1) - 0.5;
+        figs.forEach(function (f, i) {
+          f.style.setProperty("--py", (t * speeds[i] * 2).toFixed(1) + "px");
+          f.style.setProperty("--fx", (t * -24).toFixed(1) + "px");
+          f.style.setProperty("--fy", (t * 30).toFixed(1) + "px");
+        });
       }
-    }, { passive: false });
+      if (studio) {
+        var s = studio.getBoundingClientRect();
+        var p = prefersReducedMotion ? 1 : clamp((vh * 0.85 - s.top) / (s.height * 0.75), 0, 1);
+        if (thread) {
+          thread.style.setProperty("--p", p.toFixed(3));
+          thread.style.setProperty("--nx", (p * thread.clientWidth).toFixed(1) + "px");
+        }
+        steps.forEach(function (li, i) { li.classList.toggle("is-lit", p > (i + 0.35) / steps.length); });
+      }
+    }
+    window.addEventListener("scroll", function () { if (!pending) { pending = true; requestAnimationFrame(paint); } }, { passive: true });
+    window.addEventListener("resize", paint);
+    paint();
   }
 
   /* ---------- Phones: swipeable rows turn like a coverflow ---------- */
@@ -737,9 +928,7 @@
     var mq = window.matchMedia("(max-width: 820px)");
     var rows = [
       { row: document.getElementById("occasionRow"), item: "li" },
-      { row: document.getElementById("arrivalRow"), item: ".pcard" },
-      { row: document.getElementById("soldRow"), item: ".pcard" },
-      { row: document.getElementById("bridalRow"), item: ".bcard" }
+            { row: document.getElementById("soldRow"), item: ".pcard" },
     ];
     function paint(cfg) {
       var items = cfg.row.querySelectorAll(cfg.item);
@@ -1244,12 +1433,14 @@
     initSignatureRing();
     initProductRows();
     initBridal();
+    initDrapes();
     initEditRows();
     initLookSpotlight();
     initStrips();
     initDeck();
     initReviews();
     initCoverflow();
+    initSeasonAndStudio();
     initLookbook();
     initRangeSlider();
     initBag();
